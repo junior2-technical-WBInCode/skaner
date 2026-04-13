@@ -133,11 +133,15 @@ export async function addProduct(
     sku?: string
     tax_rate?: number
     weight?: number
+    height?: number
+    width?: number
+    length?: number
     manufacturer_id?: number
     category_id?: number
     prices?: Record<string, number>
     stock?: Record<string, number>
     text_fields?: Record<string, string>
+    images?: Record<string, string>
   }
 ): Promise<{ product_id: string; warnings: any }> {
   const data = await callBaseLinker('addInventoryProduct', {

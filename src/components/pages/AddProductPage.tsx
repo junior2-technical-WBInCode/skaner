@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Barcode, Plus, Check } from '@phosphor-icons/react'
+import { Barcode, Plus, Check, Image, X, Ruler } from '@phosphor-icons/react'
 import { toast } from 'sonner'
 import { motion } from 'framer-motion'
 import { addProduct, type BLCategory, type BLPriceGroup } from '@/lib/baselinker'
@@ -36,6 +36,10 @@ export function AddProductPage({
   const [taxRate, setTaxRate] = useState('23')
   const [categoryId, setCategoryId] = useState('')
   const [weight, setWeight] = useState('')
+  const [height, setHeight] = useState('')
+  const [width, setWidth] = useState('')
+  const [length, setLength] = useState('')
+  const [imageUrls, setImageUrls] = useState<string[]>([''])
   const [saving, setSaving] = useState(false)
   const [lastAdded, setLastAdded] = useState<string | null>(null)
 
@@ -53,6 +57,10 @@ export function AddProductPage({
     setTaxRate('23')
     setCategoryId('')
     setWeight('')
+    setHeight('')
+    setWidth('')
+    setLength('')
+    setImageUrls([''])
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -69,6 +77,9 @@ export function AddProductPage({
       const priceNum = parseFloat(price) || 0
       const stockNum = parseInt(stock) || 0
       const weightNum = parseFloat(weight) || 0
+      const heightNum = parseFloat(height) || 0
+      const widthNum = parseFloat(width) || 0
+      const lengthNum = parseFloat(length) || 0
 
       // Buduj obiekt prices
       const prices: Record<string, number> = {}
@@ -82,17 +93,30 @@ export function AddProductPage({
         stockObj[defaultWarehouse] = stockNum
       }
 
+      // Buduj obiekt images z URL-i
+      const images: Record<string, string> = {}
+      imageUrls.forEach((url, idx) => {
+        const trimmed = url.trim()
+        if (trimmed) {
+          images[String(idx)] = `url:${trimmed}`
+        }
+      })
+
       const result = await addProduct(inventoryId, {
         ean: ean.trim() || undefined,
         sku: sku.trim() || undefined,
         tax_rate: parseFloat(taxRate),
         weight: weightNum || undefined,
+        height: heightNum || undefined,
+        width: widthNum || undefined,
+        length: lengthNum || undefined,
         category_id: categoryId ? parseInt(categoryId) : undefined,
         prices,
         stock: stockObj,
         text_fields: {
           name: name.trim(),
         },
+        images: Object.keys(images).length > 0 ? images : undefined,
       })
 
       toast.success('Produkt dodany do BaseLinker', {
@@ -245,6 +269,107 @@ export function AddProductPage({
                     onChange={(e) => setWeight(e.target.value)}
                     placeholder="0.00"
                   />
+                </div>
+              </div>
+
+              {/* Wymiary */}
+              <div className="space-y-1.5">
+                <Label className="flex items-center gap-1.5">
+                  <Ruler className="w-4 h-4" />
+                  Wymiary
+                </Label>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <div className="relative">
+                      <Input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        value={height}
+                        onChange={(e) => setHeight(e.target.value)}
+                        placeholder="0"
+                        className="pr-8"
+                      />
+                      <span className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">cm</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-0.5 text-center">Wysokość</p>
+                  </div>
+                  <div>
+                    <div className="relative">
+                      <Input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        value={width}
+                        onChange={(e) => setWidth(e.target.value)}
+                        placeholder="0"
+                        className="pr-8"
+                      />
+                      <span className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">cm</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-0.5 text-center">Szerokość</p>
+                  </div>
+                  <div>
+                    <div className="relative">
+                      <Input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        value={length}
+                        onChange={(e) => setLength(e.target.value)}
+                        placeholder="0"
+                        className="pr-8"
+                      />
+                      <span className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">cm</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-0.5 text-center">Długość</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Zdjęcia */}
+              <div className="space-y-1.5">
+                <Label className="flex items-center gap-1.5">
+                  <Image className="w-4 h-4" />
+                  Zdjęcia (linki URL)
+                </Label>
+                <div className="space-y-2">
+                  {imageUrls.map((url, idx) => (
+                    <div key={idx} className="flex gap-2">
+                      <Input
+                        value={url}
+                        onChange={(e) => {
+                          const updated = [...imageUrls]
+                          updated[idx] = e.target.value
+                          setImageUrls(updated)
+                        }}
+                        placeholder="https://example.com/photo.jpg"
+                        className="flex-1"
+                      />
+                      {imageUrls.length > 1 && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => setImageUrls(imageUrls.filter((_, i) => i !== idx))}
+                        >
+                          <X className="w-4 h-4" />
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                  {imageUrls.length < 16 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setImageUrls([...imageUrls, ''])}
+                      className="gap-1"
+                    >
+                      <Plus className="w-3 h-3" />
+                      Dodaj zdjęcie
+                    </Button>
+                  )}
                 </div>
               </div>
 
