@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Button } from '@/components/ui/button'
-import { Barcode, Camera, X } from '@phosphor-icons/react'
+import { Barcode, Camera, X, Crosshair } from '@phosphor-icons/react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Html5Qrcode } from 'html5-qrcode'
 
@@ -17,11 +17,14 @@ export function BarcodeScanner({ onScan, disabled, forceStopCamera }: BarcodeSca
   const [isScanning, setIsScanning] = useState(false)
   const [isCameraActive, setIsCameraActive] = useState(false)
   const [cameraError, setCameraError] = useState<string>('')
+  const [detectedCode, setDetectedCode] = useState<string | null>(null)
+  const [isCapturing, setIsCapturing] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const timeoutRef = useRef<NodeJS.Timeout | undefined>(undefined)
   const scannerRef = useRef<Html5Qrcode | null>(null)
   const scannerDivRef = useRef<HTMLDivElement>(null)
   const isStoppingRef = useRef(false)
+  const pausedRef = useRef(false)
 
   // Force stop camera when dialog opens
   useEffect(() => {
@@ -54,12 +57,16 @@ export function BarcodeScanner({ onScan, disabled, forceStopCamera }: BarcodeSca
     }
     setIsCameraActive(false)
     setCameraError('')
+    setDetectedCode(null)
+    pausedRef.current = false
     isStoppingRef.current = false
   }
 
   const startCamera = async () => {
     setCameraError('')
     setIsCameraActive(true)
+    setDetectedCode(null)
+    pausedRef.current = false
     
     await new Promise(resolve => setTimeout(resolve, 100))
     
@@ -90,13 +97,16 @@ export function BarcodeScanner({ onScan, disabled, forceStopCamera }: BarcodeSca
         ]
       }
 
+      // Kamera działa w trybie podglądu - wykryte kody są zapamiętywane
+      // ale NIE wysyłane automatycznie. Użytkownik musi kliknąć przycisk.
       await scanner.start(
         { facingMode: 'environment' },
         config,
-        async (decodedText) => {
-          // Stop camera first, then call onScan
-          await stopCamera()
-          onScan(decodedText)
+        (decodedText) => {
+          // Tylko zapamiętaj wykryty kod, nie wysyłaj
+          if (!pausedRef.current) {
+            setDetectedCode(decodedText)
+          }
         },
         undefined
       )
@@ -115,6 +125,18 @@ export function BarcodeScanner({ onScan, disabled, forceStopCamera }: BarcodeSca
       
       setIsCameraActive(false)
       scannerRef.current = null
+    }
+  }
+
+  // Przycisk "Skanuj" - zatwierdza wykryty kod
+  const handleCapture = async () => {
+    if (detectedCode) {
+      setIsCapturing(true)
+      pausedRef.current = true
+      const code = detectedCode
+      await stopCamera()
+      onScan(code)
+      setIsCapturing(false)
     }
   }
 
@@ -185,6 +207,42 @@ export function BarcodeScanner({ onScan, disabled, forceStopCamera }: BarcodeSca
                 ref={scannerDivRef}
                 className="rounded-lg overflow-hidden border-2 border-accent"
               />
+              
+              {/* Info o wykrytym kodzie + przycisk skanowania */}
+              <div className="mt-3 space-y-2">
+                {detectedCode ? (
+                  <div className="p-3 bg-green-50 dark:bg-green-950/20 border border-green-200 dark:border-green-800 rounded-lg">
+                    <p className="text-sm text-center">
+                      Wykryty kod: <span className="font-mono font-bold">{detectedCode}</span>
+                    </p>
+                  </div>
+                ) : (
+                  <div className="p-3 bg-muted/50 rounded-lg">
+                    <p className="text-sm text-center text-muted-foreground">
+                      Skieruj kamerę na kod kreskowy...
+                    </p>
+                  </div>
+                )}
+                
+                <Button
+                  onClick={handleCapture}
+                  disabled={!detectedCode || isCapturing}
+                  className="w-full h-14 text-lg gap-2"
+                  variant={detectedCode ? "default" : "secondary"}
+                >
+                  {isCapturing ? (
+                    <>
+                      <div className="animate-spin rounded-full h-5 w-5 border border-white border-t-transparent" />
+                      Przetwarzam...
+                    </>
+                  ) : (
+                    <>
+                      <Crosshair className="w-6 h-6" weight="bold" />
+                      {detectedCode ? 'Zatwierdź skan' : 'Czekam na kod...'}
+                    </>
+                  )}
+                </Button>
+              </div>
             </motion.div>
           )}
         </AnimatePresence>
