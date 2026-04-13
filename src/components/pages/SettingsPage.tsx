@@ -1,41 +1,32 @@
-import { SyncSettingsDialog } from '@/components/SyncSettingsDialog'
-import { ConnectionIndicator } from '@/components/ConnectionIndicator'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
 import { Separator } from '@/components/ui/separator'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { 
   Gear, 
-  CloudArrowUp, 
   Database, 
   Info,
-  Trash,
-  Warning
+  CloudCheck,
+  Warehouse,
 } from '@phosphor-icons/react'
 import { motion } from 'framer-motion'
-import { toast } from 'sonner'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog"
+import type { BLInventory, BLWarehouse } from '@/lib/baselinker'
 
 interface SettingsPageProps {
-  onClearAllData: () => void
+  inventories: BLInventory[]
+  selectedInventoryId: number | null
+  onSelectInventory: (id: number) => void
+  warehouses: BLWarehouse[]
   productCount: number
 }
 
-export function SettingsPage({ onClearAllData, productCount }: SettingsPageProps) {
-  const handleClearData = () => {
-    onClearAllData()
-    toast.success('Wszystkie dane zostały usunięte')
-  }
-
+export function SettingsPage({
+  inventories,
+  selectedInventoryId,
+  onSelectInventory,
+  warehouses,
+  productCount,
+}: SettingsPageProps) {
   return (
     <motion.div
       initial={{ opacity: 0, y: 20 }}
@@ -49,58 +40,132 @@ export function SettingsPage({ onClearAllData, productCount }: SettingsPageProps
           Ustawienia
         </h1>
         <p className="text-muted-foreground mt-1">
-          Konfiguracja aplikacji i synchronizacji
+          Konfiguracja połączenia z BaseLinker
         </p>
       </div>
 
       <div className="grid gap-6">
-        {/* Status połączenia */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <CloudArrowUp className="w-5 h-5" />
-              Status Połączenia
-            </CardTitle>
-            <CardDescription>
-              Informacje o połączeniu z serwerem
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex items-center justify-between p-4 bg-muted/50 rounded-lg">
-              <span className="font-medium">Status serwera</span>
-              <ConnectionIndicator />
-            </div>
-            
-            <SyncSettingsDialog />
-          </CardContent>
-        </Card>
-
-        {/* Informacje o bazie */}
+        {/* Wybór katalogu */}
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Database className="w-5 h-5" />
-              Baza Danych
+              Katalog BaseLinker
             </CardTitle>
             <CardDescription>
-              Statystyki przechowywanych danych
+              Wybierz katalog z którego będą pobierane produkty
             </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <Select
+              value={selectedInventoryId ? String(selectedInventoryId) : ''}
+              onValueChange={(val) => onSelectInventory(parseInt(val))}
+            >
+              <SelectTrigger>
+                <SelectValue placeholder="Wybierz katalog" />
+              </SelectTrigger>
+              <SelectContent>
+                {inventories.map((inv) => (
+                  <SelectItem key={inv.inventory_id} value={String(inv.inventory_id)}>
+                    {inv.name} {inv.is_default ? '(domyślny)' : ''}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            {selectedInventoryId && (
+              <div className="p-4 bg-muted/50 rounded-lg space-y-2">
+                {inventories
+                  .filter((i) => i.inventory_id === selectedInventoryId)
+                  .map((inv) => (
+                    <div key={inv.inventory_id}>
+                      <div className="flex justify-between text-sm">
+                        <span className="text-muted-foreground">ID katalogu</span>
+                        <span className="font-mono">{inv.inventory_id}</span>
+                      </div>
+                      <div className="flex justify-between text-sm mt-1">
+                        <span className="text-muted-foreground">Domyślny magazyn</span>
+                        <span className="font-mono">{inv.default_warehouse}</span>
+                      </div>
+                      <div className="flex justify-between text-sm mt-1">
+                        <span className="text-muted-foreground">Język</span>
+                        <span>{inv.default_language}</span>
+                      </div>
+                      <div className="flex justify-between text-sm mt-1">
+                        <span className="text-muted-foreground">Magazyny</span>
+                        <span>{inv.warehouses.length}</span>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Informacje o magazynach */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Warehouse className="w-5 h-5" />
+              Magazyny
+            </CardTitle>
+            <CardDescription>
+              Lista magazynów dostępnych w BaseLinker
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="space-y-2">
+              {warehouses.map((wh) => (
+                <div
+                  key={wh.warehouse_id}
+                  className="flex items-center justify-between p-3 bg-muted/50 rounded-lg"
+                >
+                  <div>
+                    <p className="font-medium text-sm">{wh.name}</p>
+                    {wh.description && (
+                      <p className="text-xs text-muted-foreground">{wh.description}</p>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    {wh.is_default && <Badge variant="default">Domyślny</Badge>}
+                    <Badge variant="outline" className="font-mono text-xs">
+                      bl_{wh.warehouse_id}
+                    </Badge>
+                  </div>
+                </div>
+              ))}
+              {warehouses.length === 0 && (
+                <p className="text-sm text-muted-foreground text-center py-4">
+                  Brak magazynów
+                </p>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Status */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <CloudCheck className="w-5 h-5" />
+              Status
+            </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-2 gap-4">
               <div className="p-4 bg-muted/50 rounded-lg text-center">
                 <p className="text-3xl font-bold text-primary">{productCount}</p>
-                <p className="text-sm text-muted-foreground">Produktów w bazie</p>
+                <p className="text-sm text-muted-foreground">Produktów w katalogu</p>
               </div>
               <div className="p-4 bg-muted/50 rounded-lg text-center">
-                <p className="text-3xl font-bold text-green-600">NeonDB</p>
-                <p className="text-sm text-muted-foreground">PostgreSQL</p>
+                <p className="text-3xl font-bold text-green-600">BaseLinker</p>
+                <p className="text-sm text-muted-foreground">Źródło danych</p>
               </div>
             </div>
           </CardContent>
         </Card>
 
-        {/* Info o aplikacji */}
+        {/* O Aplikacji */}
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -111,7 +176,7 @@ export function SettingsPage({ onClearAllData, productCount }: SettingsPageProps
           <CardContent className="space-y-3">
             <div className="flex justify-between py-2">
               <span className="text-muted-foreground">Wersja</span>
-              <span className="font-medium">1.0.0</span>
+              <span className="font-medium">2.0.0 - BaseLinker</span>
             </div>
             <Separator />
             <div className="flex justify-between py-2">
@@ -120,54 +185,9 @@ export function SettingsPage({ onClearAllData, productCount }: SettingsPageProps
             </div>
             <Separator />
             <div className="flex justify-between py-2">
-              <span className="text-muted-foreground">Hosting</span>
-              <span className="font-medium">Vercel</span>
+              <span className="text-muted-foreground">API</span>
+              <span className="font-medium">BaseLinker REST API</span>
             </div>
-            <Separator />
-            <div className="flex justify-between py-2">
-              <span className="text-muted-foreground">Baza danych</span>
-              <span className="font-medium">NeonDB (PostgreSQL)</span>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Niebezpieczna strefa */}
-        <Card className="border-destructive/50">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-destructive">
-              <Warning className="w-5 h-5" />
-              Niebezpieczna Strefa
-            </CardTitle>
-            <CardDescription>
-              Akcje nieodwracalne - używaj ostrożnie
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <AlertDialog>
-              <AlertDialogTrigger asChild>
-                <Button variant="destructive" className="gap-2">
-                  <Trash className="w-5 h-5" />
-                  Usuń Wszystkie Dane
-                </Button>
-              </AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>Czy na pewno chcesz usunąć wszystkie dane?</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    Ta akcja jest nieodwracalna. Wszystkie produkty ({productCount}) zostaną trwale usunięte z bazy danych.
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>Anuluj</AlertDialogCancel>
-                  <AlertDialogAction 
-                    onClick={handleClearData}
-                    className="bg-destructive hover:bg-destructive/90"
-                  >
-                    Usuń wszystko
-                  </AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
           </CardContent>
         </Card>
       </div>

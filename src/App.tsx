@@ -1,482 +1,276 @@
-import { useState, useEffect } from 'react'
-import { useKV } from '@github/spark/hooks'
-import { Product, ProductStatus, calculateSalePrice, calculateNetPrice, VatRate, hasActiveUnits } from '@/lib/types'
-import Login from '@/components/Login'
+import { useState, useEffect, useCallback } from 'react'
+import { BLProduct, InventoryCountItem, InventorySession, toBLProduct } from '@/lib/types'
 import { AdminLayout, PageType } from '@/components/AdminLayout'
-import { AddProductsPage } from '@/components/pages/AddProductsPage'
-import { EditProductPage } from '@/components/pages/EditProductPage'
-import { ProductsPage } from '@/components/pages/ProductsPage'
-import { ReportsPage } from '@/components/pages/ReportsPage'
+import { ScanPage } from '@/components/pages/ScanPage'
+import { AddProductPage } from '@/components/pages/AddProductPage'
+import { InventoryPage } from '@/components/pages/InventoryPage'
+import { ProductsListPage } from '@/components/pages/ProductsListPage'
 import { SettingsPage } from '@/components/pages/SettingsPage'
-import { InventoryManagement } from '@/components/InventoryManagement'
-import { ProductEditDialog } from '@/components/ProductEditDialog'
-import { ProductEditFullDialog } from '@/components/ProductEditFullDialog'
-import { DeliveryDialog } from '@/components/DeliveryDialog'
-import { OfflineStatusBanner } from '@/components/OfflineStatusBanner'
-import { StatsCards } from '@/components/StatsCards'
 import { toast, Toaster } from 'sonner'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { useOfflineSync } from '@/hooks/use-offline-sync'
-import { motion } from 'framer-motion'
+import {
+  getInventories,
+  getProductsList,
+  getCategories,
+  getWarehouses,
+  getPriceGroups,
+  type BLInventory,
+  type BLCategory,
+  type BLWarehouse,
+  type BLPriceGroup,
+} from '@/lib/baselinker'
 
 function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false)
-  const [authChecked, setAuthChecked] = useState<boolean>(false)
+  // BaseLinker config state
+  const [inventories, setInventories] = useState<BLInventory[]>([])
+  const [selectedInventoryId, setSelectedInventoryId] = useState<number | null>(null)
+  const [categories, setCategories] = useState<BLCategory[]>([])
+  const [warehouses, setWarehouses] = useState<BLWarehouse[]>([])
+  const [priceGroups, setPriceGroups] = useState<BLPriceGroup[]>([])
+  const [defaultWarehouse, setDefaultWarehouse] = useState<string>('')
+  const [defaultPriceGroup, setDefaultPriceGroup] = useState<string>('')
 
+  // App state
+  const [currentPage, setCurrentPage] = useState<PageType>('scan')
+  const [products, setProducts] = useState<BLProduct[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const isMobile = useIsMobile()
+
+  // Inventory session
+  const [inventorySession, setInventorySession] = useState<InventorySession | null>(null)
+
+  // 1. Load inventories on start, auto-select "magazyn zwrotów"
   useEffect(() => {
-    const checkAuth = async () => {
+    const init = async () => {
       try {
-        const res = await fetch(`/api/check_session`, { credentials: 'include' })
-        if (res.ok) {
-          setIsAuthenticated(true)
-        } else {
-          setIsAuthenticated(false)
+        setLoading(true)
+        const [invs, whs, pgs] = await Promise.all([
+          getInventories(),
+          getWarehouses(),
+          getPriceGroups(),
+        ])
+
+        setInventories(invs)
+        setWarehouses(whs)
+        setPriceGroups(pgs)
+
+        // Szukamy katalogu "magazyn zwrotów" (case-insensitive)
+        const target = invs.find(
+          (i) => i.name.toLowerCase().includes('zwrot') || i.name.toLowerCase().includes('magazyn zwrot')
+        )
+        const selectedInv = target || invs[0]
+
+        if (selectedInv) {
+          setSelectedInventoryId(selectedInv.inventory_id)
+          setDefaultWarehouse(selectedInv.default_warehouse || '')
+          setDefaultPriceGroup(String(selectedInv.default_price_group || ''))
+
+          // Load categories for this inventory
+          const cats = await getCategories(selectedInv.inventory_id)
+          setCategories(cats)
         }
-      } catch (err) {
-        setIsAuthenticated(false)
+
+        setError(null)
+      } catch (err: any) {
+        console.error('Init error:', err)
+        setError(err.message || 'Błąd połączenia z BaseLinker')
+        toast.error('Nie udało się połączyć z BaseLinker', {
+          description: err.message,
+        })
       } finally {
-        setAuthChecked(true)
+        setLoading(false)
       }
     }
-    checkAuth()
+    init()
   }, [])
 
-  if (!authChecked) {
+  // 2. Load products when inventory is selected
+  const loadProducts = useCallback(async () => {
+    if (!selectedInventoryId) return
+    try {
+      const allProducts: BLProduct[] = []
+      let page = 1
+      let hasMore = true
+
+      while (hasMore) {
+        const raw = await getProductsList(selectedInventoryId, { page })
+        const entries = Object.values(raw)
+        if (entries.length === 0) {
+          hasMore = false
+        } else {
+          const converted = entries.map((item) =>
+            toBLProduct(item, defaultPriceGroup, defaultWarehouse)
+          )
+          // Resolve category names
+          converted.forEach((p) => {
+            const cat = categories.find((c) => c.category_id === p.category_id)
+            if (cat) p.categoryName = cat.name
+          })
+          allProducts.push(...converted)
+          page++
+          if (entries.length < 1000) hasMore = false
+        }
+      }
+
+      setProducts(allProducts)
+    } catch (err: any) {
+      console.error('Error loading products:', err)
+      toast.error('Błąd ładowania produktów', { description: err.message })
+    }
+  }, [selectedInventoryId, defaultPriceGroup, defaultWarehouse, categories])
+
+  useEffect(() => {
+    if (selectedInventoryId && categories.length >= 0) {
+      loadProducts()
+    }
+  }, [selectedInventoryId, loadProducts])
+
+  // Inventory session management
+  const startInventorySession = () => {
+    setInventorySession({
+      id: Date.now().toString(),
+      startedAt: new Date().toISOString(),
+      items: [],
+      status: 'in-progress',
+      warehouseId: defaultWarehouse,
+    })
+    toast.success('Rozpoczęto inwentaryzację')
+  }
+
+  const addToInventorySession = (product: BLProduct, quantity: number = 1) => {
+    if (!inventorySession) return
+
+    setInventorySession((prev) => {
+      if (!prev) return prev
+      const existing = prev.items.find((i) => i.product.id === product.id)
+      if (existing) {
+        return {
+          ...prev,
+          items: prev.items.map((i) =>
+            i.product.id === product.id
+              ? {
+                  ...i,
+                  countedQuantity: i.countedQuantity + quantity,
+                  difference: i.countedQuantity + quantity - i.systemQuantity,
+                }
+              : i
+          ),
+        }
+      }
+      return {
+        ...prev,
+        items: [
+          ...prev.items,
+          {
+            product,
+            countedQuantity: quantity,
+            systemQuantity: product.stock,
+            difference: quantity - product.stock,
+            confirmed: false,
+          },
+        ],
+      }
+    })
+  }
+
+  const endInventorySession = () => {
+    if (inventorySession) {
+      setInventorySession((prev) => (prev ? { ...prev, status: 'completed' } : null))
+    }
+  }
+
+  if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-secondary/20">
         <div className="text-center">
           <div className="animate-spin rounded-full h-12 w-12 border border-primary border-t-transparent mx-auto mb-4"></div>
-          <p className="text-muted-foreground">Ładowanie...</p>
+          <p className="text-muted-foreground">Łączenie z BaseLinker...</p>
         </div>
       </div>
     )
   }
 
-  if (!isAuthenticated) {
-    return <Login onLogin={() => { setIsAuthenticated(true); setAuthChecked(true); }} />
-  }
-
-  return <AuthenticatedApp onLogout={() => setIsAuthenticated(false)} />
-}
-
-function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
-  const handleLogout = async () => {
-    try {
-      await fetch(`/api/logout`, { method: 'POST', credentials: 'include' })
-    } catch (err) {
-      console.error('Logout error', err)
-    }
-    onLogout()
-  }
-
-  const [products, setProducts] = useKV<Product[]>('salon-products', [])
-  const [brands, setBrands] = useState<string[]>([])
-  const [gammas, setGammas] = useState<string[]>([])
-  const [currentPage, setCurrentPage] = useState<PageType>('add')
-  const [dialogOpen, setDialogOpen] = useState(false)
-  const [deliveryDialogOpen, setDeliveryDialogOpen] = useState(false)
-  const [deliveryProduct, setDeliveryProduct] = useState<Product | undefined>()
-  const [editDialogOpen, setEditDialogOpen] = useState(false)
-  const [editingProduct, setEditingProduct] = useState<Product | undefined>()
-  const [scannedBarcode, setScannedBarcode] = useState('')
-  const [scanLock, setScanLock] = useState(false)
-  const isMobile = useIsMobile()
-  
-  const { 
-    isOnline,
-    queueCreateProduct, 
-    queueUpdateProduct, 
-    queueDeleteProduct 
-  } = useOfflineSync()
-
-  // Ładowanie marek i gamm z API
-  useEffect(() => {
-    const loadBrandsAndGammas = async () => {
-      try {
-        const apiUrl = import.meta.env.VITE_API_URL || window.location.origin
-        const [brandsRes, gammasRes] = await Promise.all([
-          fetch(`${apiUrl}/api/brands`),
-          fetch(`${apiUrl}/api/gammas`)
-        ])
-        if (brandsRes.ok) {
-          const data = await brandsRes.json()
-          setBrands(data.brands || [])
-        }
-        if (gammasRes.ok) {
-          const data = await gammasRes.json()
-          setGammas(data.gammas || [])
-        }
-      } catch (error) {
-        console.error('Error loading brands/gammas:', error)
-      }
-    }
-    loadBrandsAndGammas()
-  }, [])
-
-  // Dodawanie nowej marki
-  const handleAddBrand = async (brandName: string) => {
-    try {
-      const apiUrl = import.meta.env.VITE_API_URL || window.location.origin
-      const response = await fetch(`${apiUrl}/api/brands`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: brandName })
-      })
-      if (response.ok) {
-        setBrands(prev => [...prev, brandName].sort())
-        toast.success(`Dodano markę: ${brandName}`)
-      }
-    } catch (error) {
-      console.error('Error adding brand:', error)
-      // Dodaj lokalnie nawet przy błędzie
-      setBrands(prev => [...prev, brandName].sort())
-    }
-  }
-
-  // Dodawanie nowej gammy
-  const handleAddGamma = async (gammaName: string) => {
-    try {
-      const apiUrl = import.meta.env.VITE_API_URL || window.location.origin
-      const response = await fetch(`${apiUrl}/api/gammas`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: gammaName })
-      })
-      if (response.ok) {
-        setGammas(prev => [...prev, gammaName].sort())
-        toast.success(`Dodano gammę: ${gammaName}`)
-      }
-    } catch (error) {
-      console.error('Error adding gamma:', error)
-      // Dodaj lokalnie nawet przy błędzie
-      setGammas(prev => [...prev, gammaName].sort())
-    }
-  }
-
-  useEffect(() => {
-    const loadProductsFromServer = async () => {
-      try {
-        const apiUrl = import.meta.env.VITE_API_URL || window.location.origin
-        const response = await fetch(`${apiUrl}/api/products`)
-        if (response.ok) {
-          const data = await response.json()
-          if (data.products && data.products.length > 0) {
-            setProducts(data.products)
-          }
-        }
-      } catch (error) {
-        console.error('Error loading products from server:', error)
-      }
-    }
-    loadProductsFromServer()
-  }, [setProducts])
-
-  useEffect(() => {
-    let wasOnline = navigator.onLine
-    const handleOnlineStatus = () => {
-      const isCurrentlyOnline = navigator.onLine
-      if (!wasOnline && isCurrentlyOnline) {
-        toast.success('Połączenie przywrócone', {
-          description: 'Zmiany zostaną zsynchronizowane automatycznie'
-        })
-      } else if (wasOnline && !isCurrentlyOnline) {
-        toast.warning('Brak połączenia', {
-          description: 'Pracujesz w trybie offline'
-        })
-      }
-      wasOnline = isCurrentlyOnline
-    }
-    window.addEventListener('online', handleOnlineStatus)
-    window.addEventListener('offline', handleOnlineStatus)
-    return () => {
-      window.removeEventListener('online', handleOnlineStatus)
-      window.removeEventListener('offline', handleOnlineStatus)
-    }
-  }, [])
-
-  const handleScan = (barcode: string) => {
-    // Prevent multiple scans opening multiple dialogs
-    if (scanLock || dialogOpen || deliveryDialogOpen) return
-    
-    setScanLock(true)
-    const existingProduct = (products || []).find(p => p.barcode === barcode)
-    
-    if (existingProduct) {
-      // Produkt już istnieje w bazie - otwórz dialog dostawy
-      // Działa też dla produktów ze wszystkimi zużytymi jednostkami
-      setDeliveryProduct(existingProduct)
-      setDeliveryDialogOpen(true)
-      
-      if (hasActiveUnits(existingProduct)) {
-        toast.info('Produkt już w bazie', {
-          description: 'Możesz dodać nową dostawę'
-        })
-      } else {
-        toast.info('Produkt w bazie (wszystkie zużyte/sprzedane)', {
-          description: 'Możesz dodać nową dostawę'
-        })
-      }
-    } else {
-      // Nowy produkt - otwórz formularz dodawania
-      setScannedBarcode(barcode)
-      setDialogOpen(true)
-    }
-    
-    // Release lock after a short delay
-    setTimeout(() => setScanLock(false), 1000)
-  }
-
-  const handleAddDelivery = (product: Product, additionalQuantity: number, newStatus: ProductStatus = 'available', newPrice?: number) => {
-    // Normalizuj istniejące statusy
-    let existingStatuses = product.statuses || []
-    if (typeof existingStatuses === 'string') {
-      try { existingStatuses = JSON.parse(existingStatuses as any) } catch { existingStatuses = [] }
-    }
-    if (!Array.isArray(existingStatuses)) existingStatuses = []
-    
-    const newStatuses = [...existingStatuses, ...Array(additionalQuantity).fill(newStatus)]
-    const newDiscounts = [...(product.discounts || []), ...Array(additionalQuantity).fill(0)]
-    
-    // Jeśli podano nową cenę, użyj jej dla nowych sztuk
-    // Stare sztuki zachowują starą cenę (nie zmieniamy price/priceGross produktu)
-    // Ale zapisujemy nową cenę jako aktualną cenę produktu
-    const currentPrice = product.priceGross || product.price || 0
-    const priceToUse = newPrice !== undefined ? newPrice : currentPrice
-    
-    const updatedProduct: Product = {
-      ...product,
-      quantity: product.quantity + additionalQuantity,
-      statuses: newStatuses,
-      discounts: newDiscounts,
-      // Jeśli podano nową cenę, zaktualizuj cenę produktu
-      ...(newPrice !== undefined && {
-        priceGross: newPrice,
-        price: newPrice,
-        priceNet: calculateNetPrice(newPrice, (product.vatRate || 23) as VatRate),
-        salePrice: calculateSalePrice(calculateNetPrice(newPrice, (product.vatRate || 23) as VatRate), (product.vatRate || 23) as VatRate)
-      }),
-      updatedAt: new Date().toISOString()
-    }
-    
-    setProducts((current) =>
-      (current || []).map(p => p.id === product.id ? updatedProduct : p)
+  if (error && !selectedInventoryId) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-secondary/20">
+        <div className="text-center max-w-md p-6 bg-card border border-border rounded-lg">
+          <p className="text-destructive font-medium mb-2">Błąd połączenia</p>
+          <p className="text-sm text-muted-foreground mb-4">{error}</p>
+          <button
+            onClick={() => window.location.reload()}
+            className="px-4 py-2 bg-primary text-primary-foreground rounded-md text-sm"
+          >
+            Spróbuj ponownie
+          </button>
+        </div>
+      </div>
     )
-    queueUpdateProduct(updatedProduct)
-    
-    let description = `Nowy stan: ${updatedProduct.quantity} szt.`
-    if (newPrice !== undefined) {
-      description += ` | Nowa cena: ${newPrice.toFixed(2)} zł`
-    }
-    toast.success(`Dodano ${additionalQuantity} szt. do stanu`, { description })
-    
-    setDeliveryDialogOpen(false)
-    setDeliveryProduct(undefined)
-  }
-
-  const handleSaveProduct = (productData: Omit<Product, 'id' | 'updatedAt'>) => {
-    if (editingProduct) {
-      const updatedProduct = { 
-        ...productData, 
-        id: editingProduct.id,
-        statuses: editingProduct.statuses,
-        updatedAt: new Date().toISOString() 
-      }
-      setProducts((currentProducts) =>
-        (currentProducts || []).map(p =>
-          p.id === editingProduct.id ? updatedProduct : p
-        )
-      )
-      queueUpdateProduct(updatedProduct)
-      toast.success('Produkt zaktualizowany', { duration: 2000 })
-    } else {
-      const quantity = productData.quantity
-      const newProduct: Product = {
-        ...productData,
-        id: Date.now().toString(),
-        price: productData.priceGross, // dla kompatybilności wstecznej
-        statuses: Array(quantity).fill('available'),
-        discounts: Array(quantity).fill(0),
-        updatedAt: new Date().toISOString()
-      }
-      setProducts((currentProducts) => [...(currentProducts || []), newProduct])
-      queueCreateProduct(newProduct)
-      toast.success('Produkt dodany', { duration: 2000 })
-    }
-    
-    setDialogOpen(false)
-    setScannedBarcode('')
-    setEditingProduct(undefined)
-  }
-
-  const handleUpdateProduct = (updatedProduct: Product) => {
-    setProducts((current) =>
-      (current || []).map(p => p.id === updatedProduct.id ? updatedProduct : p)
-    )
-    queueUpdateProduct(updatedProduct)
-    toast.success('Stan produktu zaktualizowany', { duration: 2000 })
-  }
-
-  const handleEditProduct = (product: Product) => {
-    // Otwórz dialog edycji z wybranym produktem
-    setEditingProduct(product)
-    setEditDialogOpen(true)
-  }
-
-  const handleSaveEditedProduct = (product: Product) => {
-    setProducts((current) =>
-      (current || []).map(p => p.id === product.id ? product : p)
-    )
-    queueUpdateProduct(product)
-    setEditDialogOpen(false)
-    setEditingProduct(undefined)
-    toast.success('Produkt zaktualizowany', { duration: 2000 })
-  }
-
-  const handleDeleteProduct = (id: string) => {
-    setProducts((currentProducts) => (currentProducts || []).filter(p => p.id !== id))
-    queueDeleteProduct(id)
-    toast.success('Produkt usunięty')
-  }
-
-  const handleBulkUpdateProducts = (ids: string[], updates: Partial<Product>) => {
-    setProducts((current) =>
-      (current || []).map(p => {
-        if (ids.includes(p.id)) {
-          const updatedProduct = { ...p, ...updates, updatedAt: new Date().toISOString() }
-          queueUpdateProduct(updatedProduct)
-          return updatedProduct
-        }
-        return p
-      })
-    )
-  }
-
-  const handleImportProducts = (newProducts: Product[]) => {
-    setProducts((currentProducts) => [...(currentProducts || []), ...newProducts])
-  }
-
-  const handleClearAllData = () => {
-    setProducts([])
-  }
-
-  const handleDialogClose = () => {
-    // Force close and clean up
-    setDialogOpen(false)
-    setScannedBarcode('')
-    setEditingProduct(undefined)
-    // Add small delay before allowing new scans
-    setScanLock(true)
-    setTimeout(() => setScanLock(false), 500)
-  }
-  
-  const openDialog = () => {
-    if (!scanLock) {
-      setDialogOpen(true)
-    }
   }
 
   const renderPage = () => {
     switch (currentPage) {
+      case 'scan':
+        return (
+          <ScanPage
+            inventoryId={selectedInventoryId!}
+            defaultWarehouse={defaultWarehouse}
+            defaultPriceGroup={defaultPriceGroup}
+            products={products}
+            categories={categories}
+            inventorySession={inventorySession}
+            onAddToSession={addToInventorySession}
+          />
+        )
       case 'add':
         return (
-          <>
-            <OfflineStatusBanner />
-            <motion.div 
-              className="mb-6"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.3 }}
-            >
-              <StatsCards products={products || []} />
-            </motion.div>
-            <AddProductsPage
-              products={products || []}
-              onSaveProduct={handleSaveProduct}
-              onScan={handleScan}
-              dialogOpen={dialogOpen}
-              deliveryDialogOpen={deliveryDialogOpen}
-              onDialogClose={handleDialogClose}
-              onOpenDialog={openDialog}
-              scannedBarcode={scannedBarcode}
-              editingProduct={editingProduct}
-              onImport={handleImportProducts}
-              brands={brands}
-              gammas={gammas}
-              onAddBrand={handleAddBrand}
-              onAddGamma={handleAddGamma}
-            />
-          </>
-        )
-      case 'edit':
-        return (
-          <>
-            <OfflineStatusBanner />
-            <EditProductPage
-              products={products || []}
-              onUpdateProduct={handleUpdateProduct}
-              onDeleteProduct={handleDeleteProduct}
-              brands={brands}
-              gammas={gammas}
-              onAddBrand={handleAddBrand}
-              onAddGamma={handleAddGamma}
-            />
-          </>
+          <AddProductPage
+            inventoryId={selectedInventoryId!}
+            categories={categories}
+            defaultWarehouse={defaultWarehouse}
+            defaultPriceGroup={defaultPriceGroup}
+            priceGroups={priceGroups}
+            onProductAdded={loadProducts}
+          />
         )
       case 'inventory':
         return (
-          <>
-            <OfflineStatusBanner />
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.3 }}
-              className="space-y-6"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
-                <div>
-                  <h1 className="text-2xl sm:text-3xl font-bold">Zarządzaj Stanami</h1>
-                  <p className="text-muted-foreground mt-1">
-                    Zmień statusy poszczególnych sztuk produktów
-                  </p>
-                </div>
-              </div>
-              <InventoryManagement 
-                products={products || []} 
-                onUpdateProduct={handleUpdateProduct}
-              />
-            </motion.div>
-          </>
+          <InventoryPage
+            inventoryId={selectedInventoryId!}
+            defaultWarehouse={defaultWarehouse}
+            session={inventorySession}
+            onStartSession={startInventorySession}
+            onAddToSession={addToInventorySession}
+            onEndSession={endInventorySession}
+            products={products}
+            onRefreshProducts={loadProducts}
+          />
         )
       case 'products':
         return (
-          <>
-            <OfflineStatusBanner />
-            <ProductsPage
-              products={products || []}
-              onEditProduct={handleEditProduct}
-              onDeleteProduct={handleDeleteProduct}
-              onBulkUpdate={handleBulkUpdateProducts}
-            />
-            <ProductEditFullDialog
-              open={editDialogOpen}
-              onOpenChange={setEditDialogOpen}
-              product={editingProduct}
-              onSave={handleSaveEditedProduct}
-              onDelete={handleDeleteProduct}
-              brands={brands}
-              gammas={gammas}
-              onAddBrand={handleAddBrand}
-              onAddGamma={handleAddGamma}
-            />
-          </>
+          <ProductsListPage
+            products={products}
+            categories={categories}
+            onRefresh={loadProducts}
+          />
         )
-      case 'reports':
-        return <ReportsPage products={products || []} />
       case 'settings':
         return (
-          <SettingsPage 
-            onClearAllData={handleClearAllData}
-            productCount={(products || []).length}
+          <SettingsPage
+            inventories={inventories}
+            selectedInventoryId={selectedInventoryId}
+            onSelectInventory={async (id) => {
+              setSelectedInventoryId(id)
+              const cats = await getCategories(id)
+              setCategories(cats)
+              const inv = inventories.find((i) => i.inventory_id === id)
+              if (inv) {
+                setDefaultWarehouse(inv.default_warehouse || '')
+                setDefaultPriceGroup(String(inv.default_price_group || ''))
+              }
+            }}
+            warehouses={warehouses}
+            productCount={products.length}
           />
         )
       default:
@@ -486,31 +280,14 @@ function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
 
   return (
     <>
-      <Toaster position={isMobile ? "top-center" : "top-right"} richColors />
-      <AdminLayout 
-        currentPage={currentPage} 
+      <Toaster position={isMobile ? 'top-center' : 'top-right'} richColors />
+      <AdminLayout
+        currentPage={currentPage}
         onPageChange={setCurrentPage}
-        onLogout={handleLogout}
+        inventorySession={inventorySession}
       >
         {renderPage()}
       </AdminLayout>
-      
-      {/* Dialog dostawy - wyświetlany gdy skanujemy istniejący produkt */}
-      {deliveryProduct && (
-        <DeliveryDialog
-          open={deliveryDialogOpen}
-          onOpenChange={(open) => {
-            setDeliveryDialogOpen(open)
-            if (!open) {
-              setDeliveryProduct(undefined)
-              setScanLock(true)
-              setTimeout(() => setScanLock(false), 500)
-            }
-          }}
-          product={deliveryProduct}
-          onAddQuantity={handleAddDelivery}
-        />
-      )}
     </>
   )
 }

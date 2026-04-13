@@ -1,67 +1,63 @@
-export type ProductStatus = 'available' | 'in-use' | 'sold' | 'sold-discount' | 'used'
-
-export type MainCategory = 'technical' | 'resale'
+/**
+ * Typy i narzędzia dla aplikacji inwentaryzacji BaseLinker.
+ */
 
 export type VatRate = 23 | 8 | 5 | 0
 
-export interface Product {
-  id: string
-  barcode: string
+/**
+ * Produkt z katalogu BaseLinker - uproszczony widok lokalny.
+ */
+export interface BLProduct {
+  /** ID produktu w BaseLinker */
+  id: number
+  ean: string
+  sku: string
   name: string
-  brand: string // Marka
-  mainCategory: MainCategory
-  category: string
-  gamma?: string // Gamma/Gamme - podkategoria
-  priceNet: number // Cena netto
-  priceGross: number // Cena brutto
-  vatRate: VatRate // Stawka VAT
-  salePrice?: number // cena sprzedaży z marżą 80%
-  quantity: number
-  purchaseDate: string
-  statuses: ProductStatus[]
-  discounts?: number[] // rabaty dla każdej sztuki (jeśli sprzedana z rabatem)
-  notes?: string
-  updatedAt: string
-  // Legacy field for backward compatibility
-  price?: number
+  /** Cena brutto (z domyślnej grupy cenowej) */
+  price: number
+  /** Stan magazynowy (z domyślnego magazynu) */
+  stock: number
+  /** Surowe dane stanów per-warehouse */
+  stockByWarehouse: Record<string, number>
+  /** Surowe dane cen per-price-group */
+  pricesByGroup: Record<string, number>
+  /** ID kategorii */
+  category_id: number
+  /** Nazwa kategorii (rozwiązana lokalnie) */
+  categoryName?: string
+  /** Stawka VAT */
+  tax_rate: number
+  /** Waga */
+  weight?: number
+  /** Koszt średni */
+  average_cost?: number
 }
 
-export const MAIN_CATEGORY_LABELS: Record<MainCategory, string> = {
-  'technical': 'Techniczne (do użytku w salonie)',
-  'resale': 'Sprzedażowe (do odsprzedaży)'
+/**
+ * Element inwentaryzacji - zeskanowany produkt z ilością policzoną.
+ */
+export interface InventoryCountItem {
+  product: BLProduct
+  /** Ilość policzona (fizycznie) */
+  countedQuantity: number
+  /** Ilość w systemie BaseLinker */
+  systemQuantity: number
+  /** Różnica (counted - system) */
+  difference: number
+  /** Czy ten element został już zatwierdzony */
+  confirmed: boolean
 }
 
-// Kategorie wspólne dla obu typów
-export const SHARED_CATEGORIES = [
-  'Pielęgnacja',
-  'Stylizacja',
-  'Akcesoria',
-  'Inne'
-] as const
-
-// Kategorie tylko dla technicznych
-export const TECHNICAL_ONLY_CATEGORIES = [
-  'Koloryzacja',
-  'Kuracje',
-  'Zaopatrzenie'
-] as const
-
-// Wszystkie kategorie techniczne
-export const TECHNICAL_CATEGORIES = [...SHARED_CATEGORIES, ...TECHNICAL_ONLY_CATEGORIES] as const
-
-// Kategorie sprzedażowe (tylko wspólne)
-export const RESALE_CATEGORIES = [...SHARED_CATEGORIES] as const
-
-// Legacy - do usunięcia po migracji
-export const PRODUCT_CATEGORIES = [
-  'Pielęgnacja',
-  'Stylizacja',
-  'Akcesoria',
-  'Koloryzacja',
-  'Kuracje',
-  'Zaopatrzenie',
-  'Inne'
-] as const
+/**
+ * Sesja inwentaryzacji.
+ */
+export interface InventorySession {
+  id: string
+  startedAt: string
+  items: InventoryCountItem[]
+  status: 'in-progress' | 'completed'
+  warehouseId: string
+}
 
 export const VAT_RATES: { value: VatRate; label: string }[] = [
   { value: 23, label: '23%' },
@@ -70,80 +66,27 @@ export const VAT_RATES: { value: VatRate; label: string }[] = [
   { value: 0, label: '0% (zw.)' }
 ]
 
-export const STATUS_LABELS: Record<ProductStatus, string> = {
-  'available': 'Dostępny',
-  'in-use': 'W Użyciu',
-  'used': 'Zużyty',
-  'sold': 'Sprzedany',
-  'sold-discount': 'Sprzedany z rabatem'
-}
+/**
+ * Konwertuj surowy produkt z BaseLinker API na lokalny BLProduct
+ */
+export function toBLProduct(
+  listItem: { id: number; ean: string; sku: string; name: string; prices: Record<string, number>; stock: Record<string, number> },
+  defaultPriceGroup?: string,
+  defaultWarehouse?: string
+): BLProduct {
+  const priceKey = defaultPriceGroup || Object.keys(listItem.prices)[0]
+  const warehouseKey = defaultWarehouse || Object.keys(listItem.stock)[0]
 
-// Oblicz cenę brutto z netto
-export const calculateGrossPrice = (netPrice: number, vatRate: VatRate): number => {
-  return netPrice * (1 + vatRate / 100)
-}
-
-// Oblicz cenę netto z brutto
-export const calculateNetPrice = (grossPrice: number, vatRate: VatRate): number => {
-  return grossPrice / (1 + vatRate / 100)
-}
-
-// Oblicz cenę sprzedaży z marżą 80% od ceny netto (marża już zawiera VAT)
-export const calculateSalePrice = (priceNet: number, _vatRate: VatRate = 23): number => {
-  return priceNet * 1.8 // cena netto + 80% marży
-}
-
-// Oblicz cenę po rabacie
-export const calculateDiscountedPrice = (salePrice: number, discountPercent: number): number => {
-  return salePrice * (1 - discountPercent / 100)
-}
-
-// Statusy które oznaczają aktywny produkt (dostępny do użycia)
-export const ACTIVE_STATUSES: ProductStatus[] = ['available', 'in-use']
-
-// Statusy które oznaczają nieaktywny produkt (zużyty/sprzedany)
-export const INACTIVE_STATUSES: ProductStatus[] = ['used', 'sold', 'sold-discount']
-
-// Normalizuj statusy produktu
-export const normalizeStatuses = (statuses: ProductStatus[] | string | undefined, quantity: number): ProductStatus[] => {
-  let result = statuses || []
-  if (typeof result === 'string') {
-    try { result = JSON.parse(result as any) } catch { result = [] }
+  return {
+    id: listItem.id,
+    ean: listItem.ean || '',
+    sku: listItem.sku || '',
+    name: listItem.name || '',
+    price: listItem.prices?.[priceKey] ?? 0,
+    stock: listItem.stock?.[warehouseKey] ?? 0,
+    stockByWarehouse: listItem.stock || {},
+    pricesByGroup: listItem.prices || {},
+    category_id: 0,
+    tax_rate: 23,
   }
-  if (!Array.isArray(result) || result.length === 0) {
-    return quantity > 0 ? Array(quantity).fill('available') : []
-  }
-  return result as ProductStatus[]
-}
-
-// Sprawdź czy produkt ma jakiekolwiek aktywne sztuki (available lub in-use)
-export const hasActiveUnits = (product: Product): boolean => {
-  const statuses = normalizeStatuses(product.statuses, product.quantity)
-  return statuses.some(s => ACTIVE_STATUSES.includes(s))
-}
-
-// Policz aktywne sztuki produktu
-export const getActiveQuantity = (product: Product): number => {
-  const statuses = normalizeStatuses(product.statuses, product.quantity)
-  return statuses.filter(s => ACTIVE_STATUSES.includes(s)).length
-}
-
-// Policz dostępne sztuki produktu (tylko 'available')
-export const getAvailableQuantity = (product: Product): number => {
-  const statuses = normalizeStatuses(product.statuses, product.quantity)
-  return statuses.filter(s => s === 'available').length
-}
-
-// Policz sztuki w użyciu
-export const getInUseQuantity = (product: Product): number => {
-  const statuses = normalizeStatuses(product.statuses, product.quantity)
-  return statuses.filter(s => s === 'in-use').length
-}
-
-// Pobierz kategorie dla danego typu produktu
-export const getCategoriesForType = (mainCategory: MainCategory): string[] => {
-  if (mainCategory === 'technical') {
-    return [...TECHNICAL_CATEGORIES]
-  }
-  return [...RESALE_CATEGORIES]
 }
